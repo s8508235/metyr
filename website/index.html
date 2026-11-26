@@ -390,12 +390,12 @@
                         'Authorization': `Bearer ${config.apiKey}`
                     },
                     body: JSON.stringify({
-                        model: config.modelName,
+                        // model: config.modelName,
                         messages: [
                             { role: "system", content: config.instructions },
                             { role: "user", content: source }
                         ],
-                        temperature: 0.2
+                        temperature: 0.1
                     })
                 });
 
