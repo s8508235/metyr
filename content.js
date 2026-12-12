@@ -1,3 +1,9 @@
+const OVERLAY_ID = "ai-translation-overlay";
+const MAX_ITEMS = 3;
+
+const queue = [];       // { text, isError }, queue[0] is the one on screen
+let loadingText = null; // loading status, never takes a slot in the queue
+
 // 1. Listen for the Keyboard Shortcut (Ctrl+D) from Background Script
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === "triggerTranslation") {
@@ -6,11 +12,12 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       chrome.runtime.sendMessage({ action: "startTranslation", text: selection });
     }
   } else if (request.action === "showLoading") {
-    showOverlay(request.text || "Translating...");
+    loadingText = request.text || "Translating...";
+    render();
   } else if (request.action === "showResult") {
-    showOverlay(request.text, true);
+    addItem(request.text);
   } else if (request.action === "showError") {
-    showOverlay(request.text, true, true); // Added isError flag
+    addItem(request.text, true);
   }
 });
 
@@ -23,103 +30,146 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-function showOverlay(text, isResult = false, isError = false) {
-  let div = document.getElementById("ai-translation-overlay");
+function addItem(text, isError = false) {
+  loadingText = null;
+  queue.push({ text, isError });
+  if (queue.length > MAX_ITEMS) queue.shift(); // full: drop the oldest
+  render();
+}
 
-  if (!div) {
-    div = document.createElement("div");
-    div.id = "ai-translation-overlay";
-    Object.assign(div.style, {
-      position: "fixed",
-      bottom: "20px",
-      right: "20px",
-      padding: "15px",
-      backgroundColor: "#1e1e1e",
-      color: "#ffffff",
-      borderRadius: "8px",
-      zIndex: "1000000",
-      maxWidth: "350px",
-      boxShadow: "0 4px 15px rgba(0,0,0,0.4)",
-      fontFamily: "sans-serif",
-      fontSize: "14px",
-      lineHeight: "1.6",
-      borderLeft: "4px solid #007AFF",
-      cursor: "grab",
-      userSelect: "none"
-    });
-    document.body.appendChild(div);
-    makeElementDraggable(div);
+function dismissCurrent() {
+  if (!queue.length) return; // nothing to erase while only loading
+  queue.shift();
+  render();
+}
+
+function render() {
+  let overlay = document.getElementById(OVERLAY_ID);
+
+  if (!queue.length && loadingText === null) {
+    overlay?.remove();
+    return;
   }
 
-  // Visual feedback for errors
-  div.style.borderLeft = isError ? "4px solid #FF3B30" : "4px solid #007AFF";
-  div.innerText = text;
+  if (!overlay) overlay = createOverlay();
 
-  if (isResult || isError) {
-    const closeHint = document.createElement('div');
-    closeHint.innerText = "(Double-click to close)";
-    closeHint.style.fontSize = "10px";
-    closeHint.style.marginTop = "8px";
-    closeHint.style.opacity = "0.6";
-    div.appendChild(closeHint);
-    div.ondblclick = () => div.remove();
+  const [textEl, footerEl] = overlay.firstChild.children;
+  const current = queue[0];
+  const text = String(current ? current.text : loadingText);
+
+  // Only touch the text when it changes, so a new arrival
+  // doesn't wipe what the user is currently selecting.
+  if (textEl.textContent !== text) textEl.textContent = text;
+
+  overlay.style.borderLeft = current?.isError ? "4px solid #FF3B30" : "4px solid #007AFF";
+
+  const hints = [];
+  if (current) {
+    if (queue.length > 1) hints.push(`1 / ${queue.length}`);
+    if (loadingText !== null) hints.push(loadingText);
+    hints.push(queue.length > 1 ? "Double-click for next" : "Double-click to close");
   }
+  footerEl.textContent = hints.join(" · ");
+  footerEl.style.display = hints.length ? "block" : "none";
+
+  keepInViewport(overlay);
+}
+
+function createOverlay() {
+  const overlay = document.createElement("div");
+  overlay.id = OVERLAY_ID;
+  Object.assign(overlay.style, {
+    position: "fixed",
+    bottom: "20px",
+    right: "20px",
+    padding: "15px", // this ring is the drag handle
+    backgroundColor: "#1e1e1e",
+    color: "#ffffff",
+    borderRadius: "8px",
+    zIndex: "1000000",
+    maxWidth: "350px",
+    boxShadow: "0 4px 15px rgba(0,0,0,0.4)",
+    fontFamily: "sans-serif",
+    fontSize: "14px",
+    lineHeight: "1.6",
+    cursor: "grab",
+    userSelect: "none"
+  });
+
+  const content = document.createElement("div");
+  content.style.cursor = "auto";
+
+  const textEl = document.createElement("div");
+  Object.assign(textEl.style, {
+    userSelect: "text",
+    cursor: "text",
+    whiteSpace: "pre-wrap",
+    overflowWrap: "anywhere"
+  });
+
+  const footerEl = document.createElement("div");
+  Object.assign(footerEl.style, {
+    fontSize: "10px",
+    marginTop: "8px",
+    opacity: "0.6"
+  });
+
+  content.append(textEl, footerEl);
+  overlay.appendChild(content);
+
+  // Stop a double-click from also highlighting a word
+  overlay.addEventListener("mousedown", (e) => {
+    if (e.detail > 1) e.preventDefault();
+  });
+  overlay.addEventListener("dblclick", dismissCurrent);
+
+  document.body.appendChild(overlay);
+  makeElementDraggable(overlay);
+  return overlay;
 }
 
 function makeElementDraggable(el) {
-  let pos1 = 0, pos2 = 0, pos3 = 0, pos4 = 0;
+  let lastX = 0;
+  let lastY = 0;
 
-  el.onmousedown = dragMouseDown;
-
-  function dragMouseDown(e) {
+  el.addEventListener("mousedown", (e) => {
+    // e.target is el only on the padding/border, not on the content inside
+    if (e.target !== el || e.button !== 0) return;
     e.preventDefault();
-    // Get mouse position at startup
-    pos3 = e.clientX;
-    pos4 = e.clientY;
-
-    // Change cursor
+    lastX = e.clientX;
+    lastY = e.clientY;
     el.style.cursor = "grabbing";
+    document.addEventListener("mousemove", drag);
+    document.addEventListener("mouseup", stopDrag);
+  });
 
-    document.onmouseup = closeDragElement;
-    document.onmousemove = elementDrag;
-  }
-
-  function elementDrag(e) {
+  function drag(e) {
     e.preventDefault();
-    // Calculate new position
-    pos1 = pos3 - e.clientX;
-    pos2 = pos4 - e.clientY;
-    pos3 = e.clientX;
-    pos4 = e.clientY;
-
-    // Calculate proposed positions
-    let newTop = el.offsetTop - pos2;
-    let newLeft = el.offsetLeft - pos1;
-
-    // Boundary Constraints
-    const minTop = 0;
-    const minLeft = 0;
-    const maxTop = window.innerHeight - el.offsetHeight;
-    const maxLeft = window.innerWidth - el.offsetWidth;
-
-    // Restrict Top/Bottom
-    if (newTop < minTop) newTop = minTop;
-    else if (newTop > maxTop) newTop = maxTop;
-
-    // Restrict Left/Right
-    if (newLeft < minLeft) newLeft = minLeft;
-    else if (newLeft > maxLeft) newLeft = maxLeft;
-
-    // Apply restricted coordinates
-    el.style.bottom = "auto";
-    el.style.right = "auto";
-    el.style.top = newTop + "px";
-    el.style.left = newLeft + "px";
+    moveTo(el, el.offsetLeft + e.clientX - lastX, el.offsetTop + e.clientY - lastY);
+    lastX = e.clientX;
+    lastY = e.clientY;
   }
 
-  function closeDragElement() {
+  function stopDrag() {
     el.style.cursor = "grab";
-    document.onmouseup = null;
-    document.onmousemove = null;
+    document.removeEventListener("mousemove", drag);
+    document.removeEventListener("mouseup", stopDrag);
+  }
+}
+
+// Position the element, restricted to the window
+function moveTo(el, left, top) {
+  const maxLeft = window.innerWidth - el.offsetWidth;
+  const maxTop = window.innerHeight - el.offsetHeight;
+  el.style.bottom = "auto";
+  el.style.right = "auto";
+  el.style.left = Math.max(0, Math.min(left, maxLeft)) + "px";
+  el.style.top = Math.max(0, Math.min(top, maxTop)) + "px";
+}
+
+// After a drag, a longer message could spill off screen; pull it back
+function keepInViewport(el) {
+  if (el.style.top && el.style.top !== "auto") {
+    moveTo(el, el.offsetLeft, el.offsetTop);
   }
 }
