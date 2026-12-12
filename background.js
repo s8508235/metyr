@@ -5,7 +5,8 @@ async function getConfig() {
   const defaults = {
     host: 'http://localhost:8000',
     transcribePath: '/v1/chat/completions',
-    healthPath: '/health'
+    healthPath: '/health',
+    modelName: 'gpt-6.3-astra',
   };
   return new Promise((resolve) => {
     chrome.storage.local.get(defaults, (settings) => {
@@ -96,7 +97,8 @@ async function performTranslation(text, tabId) {
     temperature: 0,
     top_p: 1.0,
     stream: false,
-    cache_prompt: true
+    cache_prompt: true,
+    model: config.modelName,
   };
 
   console.log("Sending payload:", payload);
